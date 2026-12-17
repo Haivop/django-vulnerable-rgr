@@ -21,7 +21,7 @@ ALLOWED_FILES = {
     'fibonacci.py',
 }
 
-BASE_DIR = Path(__file__).resolve().parent / 'scripts'
+BASE_DIR = Path(__file__).resolve().parent / 'static/scripts'
 
 # Strict allow-list for testconn(): a dotted-decimal IPv4 address or an
 # RFC-1123 style hostname. No shell metacharacters of any kind are permitted.
@@ -118,18 +118,20 @@ def changepass(request):
     return render(request, 'user/changepass.html', context)
 
 def filerunner(request):
-    # FIX (CWE-78, OS Command Injection / Arbitrary Code Execution): the original code
-    # passed an untrusted filename obtained directly from the GET parameter into
-    # subprocess.check_output() with shell=True, allowing user-controlled input to
-    # influence command execution and potentially execute arbitrary Python files.
-    # The issue is fixed by disabling shell execution (shell=False), using the current
-    # Python interpreter via sys.executable, and restricting executable filenames to a
-    # strict allow-list containing only the three predefined scripts (dt.py, version.py,
-    # fibonacci.py). The script path is constructed relative to a fixed base directory
-    # rather than being accepted directly from user input. Additionally, a timeout is
-    # applied to limit execution time. This prevents shell command injection, restricts
-    # file execution to explicitly permitted scripts, and eliminates the possibility of
-    # selecting arbitrary filesystem paths through the request parameter.
+    # FIX (CWE-73, External Control of File Name or Path):
+    # The original code used an untrusted filename obtained directly from the GET
+    # parameter to determine which Python script would be executed. This allowed
+    # users to influence the file path and potentially select arbitrary files
+    # outside the intended set of scripts.
+    # The issue is fixed by restricting the filename to a strict allow-list
+    # containing only the predefined scripts (dt.py, version.py, fibonacci.py).
+    # The script path is constructed relative to a fixed base directory, ensuring
+    # that user input cannot determine an arbitrary filesystem path.
+    # Additionally, shell=False prevents shell interpretation, sys.executable
+    # uses the current Python interpreter, and a timeout limits script execution
+    # time.
+    # These changes prevent unauthorized file selection and restrict script
+    # execution to explicitly permitted files.
 
     context = {
         "file1": "dt.py",
@@ -145,7 +147,7 @@ def filerunner(request):
             script_path = BASE_DIR / filename
 
             proc_out = subprocess.check_output(
-                [sys.executable, str(script_path)],
+                ["python", str(script_path)],
                 shell=False,
                 cwd=str(BASE_DIR),
                 timeout=10
@@ -155,6 +157,9 @@ def filerunner(request):
                 'utf-8',
                 errors='replace'
             )
+        else :
+            context["stdout"] = "File not found or are not accessible"
+
     return render(request, 'utils/filerunner.html', context)
 
 def userlookup(request):

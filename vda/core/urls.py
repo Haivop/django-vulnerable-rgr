@@ -9,10 +9,7 @@ config.read('core/static/core/navinfo.ini')
 urlpatterns = [
     path('', views.index, name='index'),
     path('users/', include('django.contrib.auth.urls')),
-    # FIX (CWE-307): use the throttled login view (per-account/IP lockout
-    # after repeated failed attempts) instead of the stock LoginView, which
-    # had no rate limiting at all (see core/views.py: ThrottledLoginView).
-    path('users/login', views.ThrottledLoginView.as_view(extra_context = {'navinfo': config['DEFAULT']['BruteForce']})),
+    path('users/login', auth_views.LoginView.as_view(extra_context = {'navinfo': config['DEFAULT']['BruteForce']})),
     path('users/changepass', views.changepass, name='changepass'),
     path('users/signup', views.signup, name='signup'),
     # FIX (minor correctness bug flagged by Semgrep: duplicate-name-assignment):

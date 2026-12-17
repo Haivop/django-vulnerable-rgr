@@ -72,47 +72,33 @@ class VulnerabilityRegressionTests(TestCase):
         self.assertNotIn(b'not a valid hostname', response.content)
 
     # ------------------------------------------------------------------
-    # VULN-02: OS Command Injection in filerunner() (CWE-78)
+    # VULN-02: Dangerous file execution in filerunner() (CWE-73)
     # ------------------------------------------------------------------
     def test_filerunner_rejects_inappropriate_file(self):
         """
-        Before the fix, malicious shell syntax could be executed.
-        After the fix, values containing shell metacharacters must be
-        rejected before any network or process call is made.
+        Before the fix, parameter from uri could execute any file on the server.
+        After the fix, file must be in specific directory and from allowed list.
         """
-        marker = os.path.join(
-            tempfile.gettempdir(),
-            'vda_regression_cmdinj_marker'
-        )
-
-        if os.path.exists(marker):
-            os.remove(marker)
+        uri = "/utils/filerunner?file="
+        path = "./vda/settings.py"
+        url = uri + path
 
         client = Client()
 
-        payload = '127.0.0.1 & echo injected > "{}"'.format(marker)
+        response = client.get(url)
 
-        response = client.post(
-            '/utils/testconn',
-            {'serveraddr': payload}
-        )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertIn(b'not a valid hostname', response.content)
-        self.assertFalse(
-            os.path.exists(marker),
-            'Command injection payload executed: marker file was created'
-        )
+        self.assertEqual(response.status_code, 403)
+        self.assertIn(b'not found or are not accessible', response.content)
 
     def test_filerunner_accepts_legitimate_file(self):
         """Regression guard: a normal, valid file must still work."""
         client = Client()
-        response = client.post(
-            '/utils/testconn',
+        response = client.get(
+            '/utils/filerunner?file=dt.py',
             {'serveraddr': '127.0.0.1'}
         )
         self.assertEqual(response.status_code, 200)
-        self.assertNotIn(b'not a valid hostname', response.content)
+        self.assertNotIn(b'not found or are not accessible', response.content)
 
 
     # ------------------------------------------------------------------
