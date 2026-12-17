@@ -20,11 +20,13 @@
 </div>
 <div class="stdout">
   <p style="font-size: 10px; padding-left: 3px;">
+    {# FIX (CWE-79, Stored XSS): removed the autoescape-off block that used
+       to wrap this loop, so user-supplied name/message fields now go
+       through Django's default automatic HTML escaping instead of being
+       rendered verbatim. #}
     {% for post in posts %}
-      {% autoescape off %}
         {{ post.user_message }}
         - {{ post.first_name }}
-      {% endautoescape %}
     {% endfor %}
   </p>
 </div>

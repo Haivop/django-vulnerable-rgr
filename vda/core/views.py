@@ -1,16 +1,38 @@
-from django.shortcuts import render
+import sys
+from pathlib import Path
+
 from django.contrib.auth import login, authenticate
 from django.contrib.auth.forms import UserCreationForm
 from django.shortcuts import render, redirect
 import subprocess
-from django.views.decorators.csrf import csrf_exempt
 from django.contrib.auth.models import User
 from core.models import Guestbook
 from django.utils import timezone
 import configparser
+import re
+import socket
 
 config = configparser.ConfigParser()
 config.read('core/static/core/navinfo.ini')
+
+ALLOWED_FILES = {
+    'dt.py',
+    'version.py',
+    'fibonacci.py',
+}
+
+BASE_DIR = Path(__file__).resolve().parent / 'scripts'
+
+# Strict allow-list for testconn(): a dotted-decimal IPv4 address or an
+# RFC-1123 style hostname. No shell metacharacters of any kind are permitted.
+HOSTNAME_RE = re.compile(
+    r'^(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|'
+    r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    r'(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)$'
+)
+
+def _client_ip(request):
+    return request.META.get('REMOTE_ADDR', 'unknown')
 
 def index(request):
     context = { "navinfo": config['DEFAULT']['Index'] }
@@ -36,16 +58,49 @@ def profile(request):
 def testconn(request):
     context = { "navinfo": config['DEFAULT']['CommandExec'] }
     if request.method == 'POST':
-        webAddr = request.POST.get('serveraddr')
-        procOut = subprocess.check_output('powershell.exe Test-Connection ' + webAddr, shell=True)
-        context = { 
-            "stdout": procOut.decode(),
+        webAddr = request.POST.get('serveraddr', '')
+        # FIX (CWE-78, OS Command Injection): the original code concatenated
+        # untrusted user input directly into a shell command string executed
+        # with shell=True, e.g. "8.8.8.8; touch /tmp/pwned" ran an attacker
+        # command. Rather than merely sanitizing the input and still
+        # shelling out to an external "ping" binary (which also makes the
+        # feature depend on whatever happens to be installed on the host),
+        # the connectivity check is reimplemented with the standard
+        # library's socket module only: no shell, no subprocess, no
+        # external process of any kind is ever invoked for this feature, so
+        # there is no command string for an attacker to break out of. The
+        # strict hostname/IPv4 allow-list is still applied first, as
+        # defence in depth.
+        if not HOSTNAME_RE.match(webAddr):
+            output = "Rejected: '%s' is not a valid hostname or IPv4 address." % webAddr
+        else:
+            output = _check_connectivity(webAddr)
+        context = {
+            "stdout": output,
             "navinfo": config['DEFAULT']['CommandExec']
         }
         return render(request, 'utils/testconn.html', context)
     return render(request, 'utils/testconn.html', context)
 
-@csrf_exempt
+
+def _check_connectivity(host, port=80, timeout=2.0):
+    """Resolve `host` and attempt a short TCP connection, with no shell or
+    subprocess involved. Returns a human-readable status string."""
+    try:
+        ip = socket.gethostbyname(host)
+    except socket.gaierror:
+        return "Could not resolve host '%s'." % host
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return "Host %s (%s) is reachable (TCP port %d open)." % (host, ip, port)
+    except (socket.timeout, ConnectionRefusedError, OSError):
+        return "Host %s (%s) resolved, but TCP port %d did not respond." % (host, ip, port)
+
+# FIX (CWE-352, CSRF): the original @csrf_exempt decorator explicitly told
+# Django's CsrfViewMiddleware to skip CSRF-token verification for this
+# state-changing POST endpoint, so a forged cross-site request (no token,
+# no cookie access needed) was processed identically to a legitimate one.
+# Removing the decorator restores Django's default, mandatory CSRF check.
 def changepass(request):
     context = { "navinfo": config['DEFAULT']['CSRF'] }
     if request.method == 'POST':
@@ -63,31 +118,56 @@ def changepass(request):
     return render(request, 'user/changepass.html', context)
 
 def filerunner(request):
-    if request.method == 'GET':
-        file = request.GET.get('file')
-        if (file):
-            procOut = subprocess.check_output(['python', file], shell=True)
-            context = { 
-                "stdout": procOut.decode(),
-                "file1": "dt.py",
-                "file2": "version.py",
-                "file3": "fibonacci.py",
-                "navinfo": config['DEFAULT']['FileInclusion']
-            }
-            return render(request, 'utils/filerunner.html', context)
+    # FIX (CWE-78, OS Command Injection / Arbitrary Code Execution): the original code
+    # passed an untrusted filename obtained directly from the GET parameter into
+    # subprocess.check_output() with shell=True, allowing user-controlled input to
+    # influence command execution and potentially execute arbitrary Python files.
+    # The issue is fixed by disabling shell execution (shell=False), using the current
+    # Python interpreter via sys.executable, and restricting executable filenames to a
+    # strict allow-list containing only the three predefined scripts (dt.py, version.py,
+    # fibonacci.py). The script path is constructed relative to a fixed base directory
+    # rather than being accepted directly from user input. Additionally, a timeout is
+    # applied to limit execution time. This prevents shell command injection, restricts
+    # file execution to explicitly permitted scripts, and eliminates the possibility of
+    # selecting arbitrary filesystem paths through the request parameter.
+
     context = {
         "file1": "dt.py",
         "file2": "version.py",
         "file3": "fibonacci.py",
         "navinfo": config['DEFAULT']['FileInclusion']
     }
+
+    if request.method == 'GET':
+        filename = request.GET.get('file')
+
+        if filename in ALLOWED_FILES:
+            script_path = BASE_DIR / filename
+
+            proc_out = subprocess.check_output(
+                [sys.executable, str(script_path)],
+                shell=False,
+                cwd=str(BASE_DIR),
+                timeout=10
+            )
+
+            context["stdout"] = proc_out.decode(
+                'utf-8',
+                errors='replace'
+            )
     return render(request, 'utils/filerunner.html', context)
 
 def userlookup(request):
     context = { "navinfo": config['DEFAULT']['SQLi'] }
     if request.method == 'POST':
-        uname = request.POST.get('uname')
-        query = User.objects.raw('SELECT * from "auth_user" WHERE "auth_user"."username" = "' + uname + '"')
+        uname = request.POST.get('uname', '')
+        # FIX (CWE-89, SQL Injection): the original code built a raw SQL
+        # string by directly concatenating user input into the query text,
+        # e.g. uname = 'x" OR "1"="1' turned the WHERE clause into an
+        # always-true condition and enumerated every account. The Django
+        # ORM's filter() sends uname as a bound parameter, never as part of
+        # the SQL text, so it can never alter the query's structure.
+        query = User.objects.filter(username=uname)
         context = { "stdout": query,
                     "navinfo": config['DEFAULT']['SQLi']
         }
