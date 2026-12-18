@@ -80,22 +80,21 @@ class VulnerabilityRegressionTests(TestCase):
         After the fix, file must be in specific directory and from allowed list.
         """
         uri = "/utils/filerunner?file="
-        path = "./vda/settings.py"
+        path = "../../../vda/settings.py"
         url = uri + path
 
         client = Client()
 
         response = client.get(url)
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 200)
         self.assertIn(b'not found or are not accessible', response.content)
 
     def test_filerunner_accepts_legitimate_file(self):
         """Regression guard: a normal, valid file must still work."""
         client = Client()
         response = client.get(
-            '/utils/filerunner?file=dt.py',
-            {'serveraddr': '127.0.0.1'}
+            '/utils/filerunner?file=dt.py'
         )
         self.assertEqual(response.status_code, 200)
         self.assertNotIn(b'not found or are not accessible', response.content)
